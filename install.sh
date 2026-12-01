@@ -6,10 +6,11 @@
 #   neovim, node, tree-sitter-cli, lazygit, ripgrep, fd
 # 注意:舊版 macOS / 沒有預編譯 bottle 的平台,brew 會從原始碼編譯 (Rust / LLVM 可能要數小時)。
 #
-# 用法:./install.sh [--no-rust] [--no-font] [--no-plugins]
-#   --no-rust     不安裝 Rust 工具鏈 (rustup / rust-analyzer / clippy)
-#   --no-font     不安裝 Nerd Font (JetBrains Mono)
-#   --no-plugins  不安裝外掛、treesitter parser 與 Mason 套件
+# 用法:./install.sh [--no-rust] [--no-font] [--no-plugins] [--no-shell-rc]
+#   --no-rust      不安裝 Rust 工具鏈 (rustup / rust-analyzer / clippy)
+#   --no-font      不安裝 Nerd Font (JetBrains Mono)
+#   --no-plugins   不安裝外掛、treesitter parser 與 Mason 套件
+#   --no-shell-rc  不修改 shell 設定檔 (預設會把 brew shellenv 追加到 ~/.bashrc / ~/.zprofile)
 #
 # 依賴清單與 lua/config/deps.lua 保持一致;新增依賴時兩邊一起改。
 # Windows 請使用 windows 分支的 install.ps1。
@@ -124,6 +125,44 @@ check_shadow() { # $1 = 執行檔名
 	esac
 }
 
+# ------------------------------------------------ shell 設定檔 (brew shellenv) --
+# 讓新開的終端機找得到 brew 裝的 nvim 等工具。只追加、不改動既有內容,且已有 brew shellenv 就不重複寫入。
+# 目標檔:zsh -> ~/.zprofile (Homebrew 官方建議);bash -> macOS 用 ~/.bash_profile (Terminal 開的是 login shell),其餘用 ~/.bashrc
+shell_rc_file() {
+	case "$(basename "${SHELL:-}")" in
+	zsh) echo "$HOME/.zprofile" ;;
+	bash)
+		if [ "$UNAME_S" = "Darwin" ]; then
+			echo "$HOME/.bash_profile"
+		else
+			echo "$HOME/.bashrc"
+		fi
+		;;
+	*) return 1 ;;
+	esac
+}
+
+setup_shell_rc() {
+	if [ "$WITH_SHELL_RC" -eq 0 ]; then
+		log "略過修改 shell 設定檔 (--no-shell-rc)"
+		return 0
+	fi
+	local rc f
+	rc="$(shell_rc_file)" || {
+		warn "無法判斷 shell (SHELL=${SHELL:-未設定}),請自行把 'eval \"\$($(brew --prefix)/bin/brew shellenv)\"' 加進設定檔"
+		return 0
+	}
+	for f in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile" "$HOME/.zprofile" "$HOME/.zshrc"; do
+		if grep -qs 'brew shellenv' "$f"; then
+			log "$f 已有 brew shellenv,不重複寫入"
+			return 0
+		fi
+	done
+	printf '\n# Homebrew (由 nvim-config 的 install.sh 加入)\neval "$(%s/bin/brew shellenv)"\n' "$(brew --prefix)" >>"$rc"
+	SHELL_RC_CHANGED="$rc"
+	log "已把 brew shellenv 追加到 $rc"
+}
+
 ensure_tools() {
 	local cur
 	brew_ensure neovim upgrade
@@ -234,14 +273,17 @@ main() {
 	WITH_RUST=1
 	WITH_FONT=1
 	WITH_PLUGINS=1
+	WITH_SHELL_RC=1
+	SHELL_RC_CHANGED=""
 	local arg
 	for arg in "$@"; do
 		case "$arg" in
 		--no-rust) WITH_RUST=0 ;;
 		--no-font) WITH_FONT=0 ;;
 		--no-plugins) WITH_PLUGINS=0 ;;
+		--no-shell-rc) WITH_SHELL_RC=0 ;;
 		-h | --help)
-			sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+			sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
 			exit 0
 			;;
 		*)
@@ -260,6 +302,7 @@ main() {
 	setup_brew
 	export PATH="$HOME/.cargo/bin:$PATH"
 	ensure_tools
+	setup_shell_rc
 	install_font
 	install_rust || warn "Rust 工具鏈安裝失敗 (選用,Rust 專案才會用到),可稍後重新執行本腳本"
 	setup_nvim
@@ -267,7 +310,11 @@ main() {
 	if [ "$WITH_FONT" -eq 1 ]; then
 		log "提醒:請在終端機設定使用 \"JetBrainsMono Nerd Font\",否則圖示會顯示成方框"
 	fi
-	log "完成。若剛安裝 Homebrew,請依其提示把 shellenv 加進 ~/.zprofile 或 ~/.bashrc,並重新開啟終端機"
+	if [ -n "$SHELL_RC_CHANGED" ]; then
+		log "完成。請重新開啟終端機,或執行:source $SHELL_RC_CHANGED"
+	else
+		log "完成。若 brew 的工具在新終端機找不到,請把 'eval \"\$(brew shellenv)\"' 加進 shell 設定檔 (~/.zprofile 或 ~/.bashrc)"
+	fi
 	log "開啟 nvim 後執行 :Deps 可檢查所有依賴;Copilot 請執行 :Copilot auth"
 }
 
